@@ -380,3 +380,66 @@ class ShapeFightArena:
 
         # i think the formatting in the code above might be cooked a little i gotta fix  it later
 
+    def start_game(self):
+        self.state = "PLAYING"
+        self.wave = 1
+        self.gold = 0
+        self.score = 0
+        self.upg_spin = 1.0
+        self.upg_reach = 1.0
+        self.upg_dmg = 1.0
+        self.upg_max_hp = 0.0
+        self.projectiles.clear()
+        self.hazards = np.empty((0, 2))
+        self.damage_log["Damage Dealt"] = 0.0
+
+        p_spec = SHAPE_SPECS.loc[self.player_shape]
+        rows = [{
+        "id": 0,
+        "team": "player",
+        "shape": self.player_shape,
+        "x": 50.0,
+        "y": 50.0,
+        "vx": 0.0,
+        "vy": 0.0,
+        "radius": 3.6,
+        "hp": float(p_spec["hp"]),
+        "max_hp": float(p_spec["hp"]),
+        "angle": 0.0,
+        "hit_cd": 0.0,
+        "shoot_cd": 0.0,
+        "enraged": False,
+        }]
+
+        if self.mode == "MIX":
+            next_id = 1
+            for shp, cnt in self.ally_mix.items():
+                for _ in range(cnt):
+                    rows.append(self._make_ai_unit(next_id, "ally", shp, 45.0, 50.0, 1.0))
+                    next_id += 1
+        self.units_df = pd.DataFrame(rows)
+        self.spawn_wave()
+
+    def _make_ai_unit(
+        self, uid, team, shp, x, y, hp_mult):
+        spec = SHAPE_SPECS.loc[shp]
+        ang = np.random.uniform(0, 2 * np.pi)
+        bonus = self.upg_max_hp if team == "ally" else 0.0
+        base_hp = float(spec["hp"]) * hp_mult + bonus
+        radius = 6.4 if shp == "Octagon" else 3.4
+        return {
+            "id": uid,
+            "team": team,
+            "shape": shp,
+            "x": x,
+            "y": y,
+            "vx": math.cos(ang) * spec["speed"] * 0.5,
+            "vy": math.sin(ang) * spec["speed"] * 0.5,
+            "radius": radius,
+            "hp": base_hp,
+            "max_hp": base_hp,
+            "angle": ang,
+            "hit_cd": 0.0,
+            "shoot_cd": np.random.uniform(0.3, 1.0),
+            "enraged": False,
+        }
