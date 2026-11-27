@@ -79,4 +79,304 @@ class SynthAudio:
         #gaster motif
         #idk where to use this lol
 
+    def play(self, name: str) -> None:
+        if self.muted or name not in self.sounds:
+            return
+        path = self.sounds[name]
+        try:
+            if sys.platform.startswith("win"):
+                import winsound
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["afplay", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen(["aplay", "-q", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+SHAPE_SPECS = pd.DataFrame([
+    {
+    "shape": "Triangle",
+    "sides": 3,
+    "weapon": "Twin Daggers",
+    "hp": 115,
+    "speed": 5.6,
+    "spin": 0.24,
+    "reach": 8.5,
+    "damage": 16,
+    "color": "#00F5D4",
+    "desc": "Fast assassin | Dual spinning blades",
+    },
+    {
+    #for this i should make the greatsword spinning slowl accelarate when you hit
+    "shape": "Square",
+    "sides": 4,
+    "weapon": "Greatsword",
+    "hp": 180,
+    "speed": 3.8,
+    "spin": 0.13,
+    "reach": 12.5,
+    "damage": 28,
+    "color": "#FF595E",
+    "desc": "Heavy bruiser | Giant greatsword",
+    },
+    {
+    "shape": "Pentagon",
+    "sides": 5,
+    "weapon": "Orbiting Flail",
+    "hp": 145,
+    "speed": 4.4,
+    "spin": 0.19,
+    "reach": 11.0,
+    "damage": 22,
+    "color": "#FFCA3A",
+    "desc": "Mid-range control | Heavy spiked ball on chain",
+    },
+    {
+    "shape": "Hexagon",
+    "sides": 6,
+    "weapon": "Pulse Gun",
+    "hp": 125,
+    "speed": 4.1,
+    "spin": 0.10,
+    "reach": 7.5,
+    "damage": 19,
+    "color": "#8AC926",
+    "desc": "Ranged artillery | Fires energy bolts",
+    },
+    {
+    "shape": "Octagon",
+    "sides": 8,
+    "weapon": "Triple Beam Laser",
+    "hp": 540,
+    "speed": 2.4,
+    "spin": 0.055,
+    "reach": 26.0,
+    "damage": 14,
+    "color": "#C77DFF",
+    "desc": "BOSS | 3-beam Attacks + Enrage at 50% HP",
+    },
+    ]).set_index("shape")
+
+PLAYABLE_SHAPES = ["Triangle", "Square", "Pentagon", "Hexagon"]
+ARENA_SIZE = 100.0
+
+def train_unit_ai():
+    # i think ill run like decision tree classifier
+    rng = np.random.default_rng(7)
+    n = 900
+    hp_ratio = rng.uniform(0, 1, n)
+    dist = rng.uniform(0, 100, n)
+    is_ranged = rng.integers(0, 2, n)
+
+    actions = []
+    for hp, d, ranged in zip(hp_ratio, dist, is_ranged):
+        if hp < 0.28 and d < 35:
+            actions.append("Retreat")
+        elif ranged == 1 and d < 36:
+            actions.append("Kite")
+        elif d > 42:
+            actions.append("Charge")
+        else:
+            actions.append("Orbit")
+
+    X = np.column_stack([hp_ratio, dist, is_ranged])
+    clf = DecisionTreeClassifier(max_depth=4, random_state=7)
+    clf.fit(X, actions)
+    return clf
+
+class ShapeFightArena:
+    def __init__(self):
+        self.audio = SynthAudio()
+        self.ai_model = train_unit_ai()
+
+        self.state = "MENU"  # "MENU" -> "PLAYING" -> "SHOP" -> "GAME_OVER"
+        self.mode = "PURE"  # "PURE" or "MIX" for the type of shapes that are on the player team
+        self.player_shape = "Triangle"
+
+        self.enemy_mix = {"Triangle": 1, "Square": 1, "Pentagon": 1, "Hexagon": 0}
+        self.ally_mix = {"Triangle": 0, "Square": 0, "Pentagon": 0, "Hexagon": 0}
+
+        self.wave = 1
+        self.gold = 0
+
+        self.score = 0
+        self.upg_spin = 1.0
+        self.upg_reach = 1.0
+        self.upg_dmg = 1.0
+        self.upg_max_hp = 0.0
+        self.shop_msg = ""
+
+        self.keys_held = set()
+        self.dash_cooldown = 0.0
+        self.shake_frames = 0
+
+        self.units_df = pd.DataFrame()
+        self.projectiles = []
+        self.hazards = np.empty((0, 2))
+
+        self.damage_log = pd.DataFrame({
+            "Shape": ["Triangle", "Square", "Pentagon", "Hexagon", "Octagon"],
+            "Damage Dealt": [0.0, 0.0, 0.0, 0.0, 0.0],
+        })
+
+        self._build_figure()
+
+    def _build_figure(self):
+        plt.style.use("dark_background")
+        sns.set_theme(
+            style="darkgrid",
+            rc={
+                "axes.facecolor": "#161922",
+                "figure.facecolor": "#0F1117",
+                "grid.color": "#262B38",
+                "text.color": "white",
+                "axes.labelcolor": "white",
+                "xtick.color": "white",
+                "ytick.color": "white",
+            },
+        )
+
+        self.fig, (self.ax_arena, self.ax_stats) = plt.subplots(1, 2, figsize=(14.5, 7.2), gridspec_kw={"width_ratios": [1.45, 1]})
+        self.fig.canvas.manager.set_window_title("SIX SHAPES — Abstract Physics Brawler")
+
+        self.fig.canvas.mpl_connect("key_press_event", self.on_key_press)
+        self.fig.canvas.mpl_connect("key_release_event", self.on_key_release)
+        self.fig.canvas.mpl_connect("button_press_event", self.on_mouse_click)
+
+        self._draw_menu()
+
+    def _draw_menu(self):
+        self.ax_arena.clear()
+        self.ax_arena.set_xlim(0, ARENA_SIZE)
+        self.ax_arena.set_ylim(0, ARENA_SIZE)
+        self.ax_arena.set_xticks([])
+        self.ax_arena.set_yticks([])
+
+        self.ax_arena.text(50, 93, "SIX SHAPES", fontsize=23, fontweight="bold", ha="center", color="#00F5D4")
+        self.ax_arena.text(50,88,
+        "SIX SHAPES - Abstract Physics Arena",
+        fontsize=10,
+        ha="center",
+        color="#CCCCCC",)
+
+        for idx, shp in enumerate(PLAYABLE_SHAPES):
+            spec = SHAPE_SPECS.loc[shp]
+            y_pos = 76 - idx * 10.5
+            selected = shp == self.player_shape
+            poly = RegularPolygon(
+        (12, y_pos),
+        numVertices=int(spec["sides"]),
+        radius=3.5,
+        facecolor=spec["color"],
+        edgecolor="white" if selected else "none",
+        linewidth=2.5,)
+        self.ax_arena.add_patch(poly)
+
+        tag = "  <-- (YOU)" if selected else ""
+        self.ax_arena.text(18,y_pos + 1.0,
+            f"[{idx + 1}] {shp} — {spec['weapon']}{tag}",
+            fontsize=10.5,fontweight="bold",
+            color=spec["color"] if selected else "white",)
         
+        self.ax_arena.text(18,y_pos - 2.3,
+          f"HP: {spec['hp']} | DMG: {spec['damage']} | {spec['desc']}",
+          fontsize=8.5,
+          color="#AAAAAA",)
+
+        mode_color = "#FFCA3A" if self.mode == "PURE" else "#FF595E"
+        self.ax_arena.text(50,32,
+            f"[M] GAMEMODE: {self.mode}",
+            fontsize=12.5,fontweight="bold",ha="center",
+            color=mode_color,)
+
+        if self.mode == "PURE":
+            self.ax_arena.text(50,26,
+            f"Every shape EXCEPT {self.player_shape} hunts you down! Octagon Boss every 3 waves.",
+            fontsize=9.5,ha="center",
+            color="white",)
+
+            self.ax_arena.text(50,21,
+            "Shop upgrades boost BOTH you and all Allied Teammates!",
+            fontsize=9,ha="center",
+            color="#00F5D4",)
+        else:
+            e_str = " | ".join([f"{k[:3]}:{v}" for k, v in self.enemy_mix.items()])
+            a_str = " | ".join([f"{k[:3]}:{v}" for k, v in self.ally_mix.items()])
+        self.ax_arena.text(50,26.5,
+        f"Enemies [Q/W/E/R to +1]: {e_str}",
+        fontsize=9.5,ha="center",color="#FF595E",
+        fontweight="bold",)
+
+        self.ax_arena.text(50,21.5,
+        f"AI Allies [Z/X/V/B to +1]: {a_str}",
+        fontsize=9.5,ha="center",color="#00F5D4",
+        fontweight="bold",)
+
+        self.ax_arena.text(50,16.5,
+        "Press [C] to reset custom rosters",
+        fontsize=8.5,ha="center",
+        color="#BBBBBB",)
+
+        mute_lbl = "MUTED" if self.audio.muted else "ON"
+        self.ax_arena.text(50,10.5,
+        f"[S] Synth Sound Effects: {mute_lbl}",
+        fontsize=9,ha="center",
+        color="#FFCA3A",)
+
+        self.ax_arena.text(50,5,
+        "Press [SPACE] to Start | Controls: [WASD/Arrows] Move, [Click] Dash",
+        fontsize=10.5,fontweight="bold",ha="center",
+        color="#00F5D4",)
+
+        self._update_seaborn_panel()
+        self.fig.canvas.draw_idle()
+
+    def _draw_shop(self):
+        self.ax_arena.clear()
+        self.ax_arena.set_xlim(0, ARENA_SIZE)
+        self.ax_arena.set_ylim(0, ARENA_SIZE)
+        self.ax_arena.set_xticks([])
+        self.ax_arena.set_yticks([])
+
+        self.ax_arena.text(50,90,
+        f"WAVE {self.wave - 1} CLEARED!",
+        fontsize=21,fontweight="bold",ha="center",
+        color="#00F5D4",)
+
+        self.ax_arena.text(50,83,
+        f"Gold: {self.gold}g | Next Wave: {self.wave}"+ (" (OCTAGON BOSS!)" if self.wave % 3 == 0 else ""),
+        fontsize=11.5,fontweight="bold",ha="center",
+        color="#FFCA3A",)
+
+        self.ax_arena.text(50,77.5,
+        "All upgrades apply to BOTH You and your AI Allied Squad!",
+        fontsize=9.5,ha="center",
+        color="#8AC926",)
+
+        ally_cnt = len(self.units_df[self.units_df["team"] == "ally"])
+        upgrades = [
+        (" Squad Spin Upgrade (+20% Spin Speed)", "40g", f"Squad: {self.upg_spin:.2f}x"),
+        (" Squad Weapon Extension (+15% Weapon Reach)", "45g", f"Squad: {self.upg_reach:.2f}x"),
+        (" Squad Increased Damage (+25% Damage)", "50g", f"Squad: {self.upg_dmg:.2f}x"),
+        (" Squad Improved Plating (+35 Max HP & Full Heal)", "35g", f"Bonus HP: +{int(self.upg_max_hp)}"),
+        (" Recruit Upgraded Teammate", "60g", f"Allies: {ally_cnt}/6"),
+        ]
+        for idx, (label, cost, status) in enumerate(upgrades):
+            y = 66 - idx * 10.0
+            self.ax_arena.text(12, y, label, fontsize=10.5, fontweight="bold", color="white")
+            self.ax_arena.text(71, y, cost, fontsize=10.5, fontweight="bold", color="#FFCA3A")
+            self.ax_arena.text(80, y, status, fontsize=9.5, color="#AAAAAA")
+        if self.shop_msg:
+            self.ax_arena.text(50, 14, self.shop_msg, fontsize=10.5, fontweight="bold", ha="center", color="#8AC926")
+            self.ax_arena.text(50,6,
+            "Press [1-5] to Buy Squad Upgrade | Press [SPACE] to start the next wave",
+            fontsize=11,
+            fontweight="bold",
+            ha="center",
+            color="#00F5D4",)
+        self._update_seaborn_panel()
+        self.fig.canvas.draw_idle()
+
+        # i think the formatting in the code above might be cooked a little i gotta fix  it later
+
