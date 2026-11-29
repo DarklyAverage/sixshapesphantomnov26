@@ -779,10 +779,6 @@ class ShapeFightArena:
                 self.units_df.at[idx, "y"] = ny
                 self.units_df.at[idx, "vx"] = vx
                 self.units_df.at[idx, "vy"] = vy
-                self.units_df.at[idx, "x"] = nx
-                self.units_df.at[idx, "y"] = ny
-                self.units_df.at[idx, "vx"] = vx
-                self.units_df.at[idx, "vy"] = vy
 
                 self.units_df.at[idx, "angle"] = (row["angle"] + spin_rate) % (2 * np.pi)
 
@@ -824,110 +820,110 @@ class ShapeFightArena:
                         })
 
                     self.audio.play("shoot")
-            coords = self.units_df[["x", "y"]].values
-            radii = self.units_df["radius"].values
+        coords = self.units_df[["x", "y"]].values
+        radii = self.units_df["radius"].values
 
-            dist_matrix = cdist(coords, coords)
-            n_units = len(self.units_df)
+        dist_matrix = cdist(coords, coords)
+        n_units = len(self.units_df)
 
-            for i in range(n_units):
-                for j in range(i + 1, n_units):
-                    min_d = radii[i] + radii[j]
-                    d = dist_matrix[i, j]
+        for i in range(n_units):
+            for j in range(i + 1, n_units):
+                min_d = radii[i] + radii[j]
+                d = dist_matrix[i, j]
 
-                    if 0 < d < min_d:
-                        dx = (coords[j, 0] - coords[i, 0]) / d
-                        dy = (coords[j, 1] - coords[i, 1]) / d
+                if 0 < d < min_d:
+                    dx = (coords[j, 0] - coords[i, 0]) / d
+                    dy = (coords[j, 1] - coords[i, 1]) / d
 
-                        overlap = (min_d - d) * 0.5
-                        idx_i = self.units_df.index[i]
-                        idx_j = self.units_df.index[j]
-                        self.units_df.at[idx_i, "x"] -= dx * overlap
-                        self.units_df.at[idx_i, "y"] -= dy * overlap
-                        self.units_df.at[idx_j, "x"] += dx * overlap
-                        self.units_df.at[idx_j, "y"] += dy * overlap
-                        self.units_df.at[idx_i, "vx"] -= dx * 2.5
-                        self.units_df.at[idx_i, "vy"] -= dy * 2.5
-                        self.units_df.at[idx_j, "vx"] += dx * 2.5
-                        self.units_df.at[idx_j, "vy"] += dy * 2.5
+                    overlap = (min_d - d) * 0.5
+                    idx_i = self.units_df.index[i]
+                    idx_j = self.units_df.index[j]
+                    self.units_df.at[idx_i, "x"] -= dx * overlap
+                    self.units_df.at[idx_i, "y"] -= dy * overlap
+                    self.units_df.at[idx_j, "x"] += dx * overlap
+                    self.units_df.at[idx_j, "y"] += dy * overlap
+                    self.units_df.at[idx_i, "vx"] -= dx * 2.5
+                    self.units_df.at[idx_i, "vy"] -= dy * 2.5
+                    self.units_df.at[idx_j, "vx"] += dx * 2.5
+                    self.units_df.at[idx_j, "vy"] += dy * 2.5
 
-            any_hit = False
-            for _, att in self.units_df.iterrows():
-                if att["shape"] == "Hexagon":
+        any_hit = False
+        for _, att in self.units_df.iterrows():
+            if att["shape"] == "Hexagon":
+                continue
+
+            spec = SHAPE_SPECS.loc[att["shape"]]
+            is_friendly = att["team"] in ("player", "ally")
+            att_side = "friendly" if is_friendly else "enemy"
+            hit_points = self._get_weapon_hitpoints(att, spec, is_friendly)
+            dmg = float(spec["damage"]) * (self.upg_dmg if is_friendly else 1.0)
+            for idx_t, tgt in self.units_df.iterrows():
+                tgt_side = ("friendly" if tgt["team"] in ("player", "ally") else "enemy")
+
+                if tgt_side == att_side or tgt["hit_cd"] > 0:
                     continue
 
-                spec = SHAPE_SPECS.loc[att["shape"]]
-                is_friendly = att["team"] in ("player", "ally")
-                att_side = "friendly" if is_friendly else "enemy"
-                hit_points = self._get_weapon_hitpoints(att, spec, is_friendly)
-                dmg = float(spec["damage"]) * (self.upg_dmg if is_friendly else 1.0)
-                for idx_t, tgt in self.units_df.iterrows():
-                    tgt_side = ("friendly" if tgt["team"] in ("player", "ally") else "enemy")
+                for hx, hy in hit_points:
+                    if math.hypot(hx - tgt["x"],hy - tgt["y"]) <= tgt["radius"] + 1.6:
+                        self.units_df.at[idx_t, "hp"] -= dmg
+                        self.units_df.at[idx_t, "hit_cd"] = 0.32
+                        self.shake_frames = 2
+                        any_hit = True
+                        kb_ang = math.atan2(tgt["y"] - att["y"],tgt["x"] - att["x"])
+                        self.units_df.at[idx_t, "vx"] += (math.cos(kb_ang) * 5.2)
+                        self.units_df.at[idx_t, "vy"] += (math.sin(kb_ang) * 5.2)
+                        self.damage_log.loc[self.damage_log["Shape"] == att["shape"],"Damage Dealt"] += dmg
 
-                    if tgt_side == att_side or tgt["hit_cd"] > 0:
-                        continue
+                        break
+        if any_hit:
+            self.audio.play("hit")
 
-                    for hx, hy in hit_points:
-                        if math.hypot(hx - tgt["x"],hy - tgt["y"]) <= tgt["radius"] + 1.6:
-                            self.units_df.at[idx_t, "hp"] -= dmg
-                            self.units_df.at[idx_t, "hit_cd"] = 0.32
-                            self.shake_frames = 2
-                            any_hit = True
-                            kb_ang = math.atan2(tgt["y"] - att["y"],tgt["x"] - att["x"])
-                            self.units_df.at[idx_t, "vx"] += (math.cos(kb_ang) * 5.2)
-                            self.units_df.at[idx_t, "vy"] += (math.sin(kb_ang) * 5.2)
-                            self.damage_log.loc[self.damage_log["Shape"] == att["shape"],"Damage Dealt"] += dmg
+        for proj in self.projectiles[:]:
+            proj["x"] += proj["vx"]
+            proj["y"] += proj["vy"]
+            proj["life"] -= 1
 
-                            break
-            if any_hit:
-                self.audio.play("hit")
+            if (proj["life"] <= 0
+                or not (0 <= proj["x"] <= ARENA_SIZE and 0 <= proj["y"] <= ARENA_SIZE)):
+                self.projectiles.remove(proj)
+                continue
 
-            for proj in self.projectiles[:]:
-                proj["x"] += proj["vx"]
-                proj["y"] += proj["vy"]
-                proj["life"] -= 1
+            for idx_t, tgt in self.units_df.iterrows():
+                tgt_side = (
+                    "friendly" if tgt["team"] in ("player", "ally")
+                    else "enemy")
 
-                if (proj["life"] <= 0
-                    or not (0 <= proj["x"] <= ARENA_SIZE and 0 <= proj["y"] <= ARENA_SIZE)):
-                    self.projectiles.remove(proj)
-                    continue
+                if tgt_side != proj["side"] and tgt["hp"] > 0:
+                    if math.hypot(
+                        proj["x"] - tgt["x"],
+                        proj["y"] - tgt["y"]) <= tgt["radius"] + 1.5:
 
-                for idx_t, tgt in self.units_df.iterrows():
-                    tgt_side = (
-                        "friendly" if tgt["team"] in ("player", "ally")
-                        else "enemy")
+                        self.units_df.at[idx_t, "hp"] -= proj["damage"]
 
-                    if tgt_side != proj["side"] and tgt["hp"] > 0:
-                        if math.hypot(
-                            proj["x"] - tgt["x"],
-                            proj["y"] - tgt["y"]) <= tgt["radius"] + 1.5:
+                        self.damage_log.loc[
+                            self.damage_log["Shape"] == proj["source_shape"],
+                            "Damage Dealt"] += proj["damage"]
 
-                            self.units_df.at[idx_t, "hp"] -= proj["damage"]
+                        self.audio.play("hit")
+                        if proj in self.projectiles:
+                            self.projectiles.remove(proj)
+                        break
 
-                            self.damage_log.loc[
-                                self.damage_log["Shape"] == proj["source_shape"],
-                                "Damage Dealt"] += proj["damage"]
+        dead_enemies = self.units_df[(self.units_df["team"] == "enemy") & (self.units_df["hp"] <= 0)]
+        if len(dead_enemies) > 0:
+            boss_kills = int((dead_enemies["shape"] == "Octagon").sum())
+            normal_kills = len(dead_enemies) - boss_kills
 
-                            self.audio.play("hit")
-                            if proj in self.projectiles:
-                                self.projectiles.remove(proj)
-                            break
+            self.score += normal_kills * 100 + boss_kills * 600
+            self.gold += normal_kills * 15 + boss_kills * 85
+            self.units_df = self.units_df[self.units_df["hp"] > 0].reset_index(drop=True)
 
-            dead_enemies = self.units_df[(self.units_df["team"] == "enemy") & (self.units_df["hp"] <= 0)]
-            if len(dead_enemies) > 0:
-                boss_kills = int((dead_enemies["shape"] == "Octagon").sum())
-                normal_kills = len(dead_enemies) - boss_kills
+        if len(self.units_df[self.units_df["team"] == "player"]) == 0:
+            self.state = "GAME_OVER"
 
-                self.score += normal_kills * 100 + boss_kills * 600
-                self.gold += normal_kills * 15 + boss_kills * 85
-                self.units_df = self.units_df[self.units_df["hp"] > 0].reset_index(drop=True)
-
-            if len(self.units_df[self.units_df["team"] == "player"]) == 0:
-                self.state = "GAME_OVER"
-
-            elif len(self.units_df[self.units_df["team"] == "enemy"]) == 0:
-                self.gold += 30 + self.wave * 10
-                self.wave += 1
-                self.state = "SHOP"
-                self.audio.play("victory")
-                self._draw_shop()
+        elif len(self.units_df[self.units_df["team"] == "enemy"]) == 0:
+            self.gold += 30 + self.wave * 10
+            self.wave += 1
+            self.state = "SHOP"
+            self.audio.play("victory")
+            self._draw_shop()
