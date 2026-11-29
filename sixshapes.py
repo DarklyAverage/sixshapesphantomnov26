@@ -420,8 +420,7 @@ class ShapeFightArena:
         self.units_df = pd.DataFrame(rows)
         self.spawn_wave()
 
-    def _make_ai_unit(
-        self, uid, team, shp, x, y, hp_mult):
+    def _make_ai_unit(self, uid, team, shp, x, y, hp_mult):
         spec = SHAPE_SPECS.loc[shp]
         ang = np.random.uniform(0, 2 * np.pi)
         bonus = self.upg_max_hp if team == "ally" else 0.0
@@ -443,3 +442,304 @@ class ShapeFightArena:
             "shoot_cd": np.random.uniform(0.3, 1.0),
             "enraged": False,
         }
+
+    def spawn_wave(self):
+        self.projectiles.clear()
+
+        friendly_df = self.units_df[
+            self.units_df["team"].isin(["player", "ally"])].copy()
+
+        friendly_df["hp"] = np.minimum(
+            friendly_df["max_hp"],
+            friendly_df["hp"] + friendly_df["max_hp"] * 0.25)
+
+        p_mask = friendly_df["team"] == "player"
+        friendly_df.loc[p_mask, "x"] = 50.0
+        friendly_df.loc[p_mask, "y"] = 50.0
+        friendly_df.loc[p_mask, "vx"] = 0.0
+        friendly_df.loc[p_mask, "vy"] = 0.0
+
+        enemy_rows = []
+        next_id = int(friendly_df["id"].max()) + 1 if len(friendly_df) > 0 else 1
+
+        if self.mode == "PURE":
+            other_shapes = [s for s in PLAYABLE_SHAPES if s != self.player_shape]
+            count = 2 + self.wave
+            chosen_shapes = list(np.random.choice(other_shapes, size=count))
+        else:
+            chosen_shapes = []
+            scale = max(1, (self.wave + 1) // 2)
+
+            for shp, cnt in self.enemy_mix.items():
+                chosen_shapes.extend([shp] * (cnt * scale))
+
+        if not chosen_shapes:
+            chosen_shapes = ["Square", "Triangle"]
+
+        if self.wave % 3 == 0:
+            chosen_shapes.append("Octagon")
+            hp_mult = 1.0 + 0.12 * (self.wave - 1)
+
+        for shp in chosen_shapes:
+            edge = np.random.randint(0, 4)
+
+            if edge == 0:
+                ex, ey = np.random.uniform(10, 90), 91.0
+            elif edge == 1:
+                ex, ey = np.random.uniform(10, 90), 9.0
+            elif edge == 2:
+                ex, ey = 9.0, np.random.uniform(10, 90)
+            else:
+                ex, ey = 91.0, np.random.uniform(10, 90)
+
+            enemy_rows.append(self._make_ai_unit(next_id, "enemy", shp, ex, ey, hp_mult))
+            next_id += 1
+
+        self.units_df = pd.concat([friendly_df, pd.DataFrame(enemy_rows)],ignore_index=True)
+
+        if len(enemy_rows) >= 2:
+            coords = self.units_df[self.units_df["team"] == "enemy"][["x", "y"]].values
+            kmeans = KMeans(
+            n_clusters=min(2, len(coords)),
+            n_init=5,
+            random_state=self.wave)
+
+        kmeans.fit(coords)
+        self.hazards = np.clip(kmeans.cluster_centers_, 15, 85)
+
+    def on_key_press(self, event):
+        key = (event.key or "").lower()
+        self.keys_held.add(key)
+        if key == "s" and self.state in ("MENU", "SHOP"):
+            self.audio.muted = not self.audio.muted
+            if self.state == "MENU":
+                self._draw_menu()
+            else:
+                self._draw_shop()
+            return
+
+        if self.state == "MENU":
+            shape_keys = {
+            "1": "Triangle",
+            "2": "Square",
+            "3": "Pentagon",
+            "4": "Hexagon"}
+
+        if key in shape_keys:
+            self.player_shape = shape_keys[key]
+            self._draw_menu()
+
+        elif key == "m":
+            self.mode = "MIX" if self.mode == "PURE" else "PURE"
+            self._draw_menu()
+
+        elif self.mode == "MIX" and key in ("q", "w", "e", "r"):
+            e_map = {
+                "q": "Triangle",
+                "w": "Square",
+                "e": "Pentagon",
+                "r": "Hexagon"}
+
+            self.enemy_mix[e_map[key]] = min(5, self.enemy_mix[e_map[key]] + 1)
+            self._draw_menu()
+
+        elif self.mode == "MIX" and key in ("z", "x", "v", "b"):
+            a_map = {
+                "z": "Triangle",
+                "x": "Square",
+                "v": "Pentagon",
+                "b": "Hexagon"}
+
+            self.ally_mix[a_map[key]] = min(4, self.ally_mix[a_map[key]] + 1)
+            self._draw_menu()
+        elif self.mode == "MIX" and key == "c":
+            self.enemy_mix = {k: 0 for k in self.enemy_mix}
+            self.ally_mix = {k: 0 for k in self.ally_mix}
+            self._draw_menu()
+
+        elif key == " ":
+            self.start_game()
+
+        elif self.state == "SHOP":
+            friendly_mask = self.units_df["team"].isin(["player", "ally"])
+
+            if key == "1" and self.gold >= 40:
+                self.gold -= 40
+                self.upg_spin += 0.20
+                self.shop_msg = "Squad Spin Speed +20%!"
+                self.audio.play("upgrade")
+                self._draw_shop()
+
+            elif key == "2" and self.gold >= 45:
+                self.gold -= 45
+                self.upg_reach += 0.15
+                self.shop_msg = "Squad Weapon Reach +15%!"
+                self.audio.play("upgrade")
+                self._draw_shop()
+
+            elif key == "3" and self.gold >= 50:
+                self.gold -= 50
+                self.upg_dmg += 0.25
+                self.shop_msg = "Squad Weapon Damage +25%!"
+                self.audio.play("upgrade")
+                self._draw_shop()
+
+            elif key == "4" and self.gold >= 35:
+                self.gold -= 35
+                self.upg_max_hp += 35.0
+
+                self.units_df.loc[friendly_mask, "max_hp"] += 35.0
+                self.units_df.loc[friendly_mask, "hp"] = (self.units_df.loc[friendly_mask, "max_hp"])
+
+                self.shop_msg = ("Entire Squad Hulls Reinforced (+35 Max HP & Full Heal)!")
+                self.audio.play("upgrade")
+                self._draw_shop()
+
+            elif key == "5" and self.gold >= 60:
+                ally_count = len(self.units_df[self.units_df["team"] == "ally"])
+                if ally_count < 6:
+                    self.gold -= 60
+                    ally_shp = str(np.random.choice(PLAYABLE_SHAPES))
+                    next_id = int(self.units_df["id"].max()) + 1
+
+                    new_ally = self._make_ai_unit(
+                        next_id,
+                        "ally",ally_shp,
+                        44.0,50.0,1.0 + 0.1 * (self.wave - 1))
+                    self.units_df = pd.concat(
+                    [self.units_df, pd.DataFrame([new_ally])],
+                    ignore_index=True)
+
+                    self.shop_msg = f"Recruited Upgraded Ally: {ally_shp}!"
+                    self.audio.play("upgrade")
+
+                else:
+                    self.shop_msg = "Max squad size (6) reached!"
+
+                self._draw_shop()
+            elif key == " ":
+                self.shop_msg = ""
+                self.state = "PLAYING"
+                self.spawn_wave()
+
+        elif self.state == "GAME_OVER" and key == " ":
+            self.state = "MENU"
+            self._draw_menu()
+
+    def on_key_release(self, event):
+        key = (event.key or "").lower()
+        self.keys_held.discard(key)
+
+    def on_mouse_click(self, event):
+        if (self.state != "PLAYING"
+            or event.inaxes != self.ax_arena
+            or self.dash_cooldown > 0):
+            return
+
+        if event.xdata is None or event.ydata is None:
+            return
+
+        p_rows = self.units_df[self.units_df["team"] == "player"]
+
+        if len(p_rows) == 0:
+            return
+
+        idx = p_rows.index[0]
+        px = self.units_df.at[idx, "x"]
+        py = self.units_df.at[idx, "y"]
+
+        ang = math.atan2(event.ydata - py, event.xdata - px)
+
+        self.units_df.at[idx, "vx"] = math.cos(ang) * 14.5
+        self.units_df.at[idx, "vy"] = math.sin(ang) * 14.5
+
+        self.dash_cooldown = 1.1
+        self.audio.play("dash")
+
+    def step_simulation(self) -> None:
+        if self.state != "PLAYING":
+            return
+
+        dt = 0.08
+        self.dash_cooldown = max(0.0, self.dash_cooldown - dt)
+
+        if self.shake_frames > 0:
+            self.shake_frames -= 1
+
+        self.units_df["hit_cd"] = np.maximum(0.0, self.units_df["hit_cd"] - dt)
+        self.units_df["shoot_cd"] = np.maximum(0.0, self.units_df["shoot_cd"] - dt)
+        p_rows = self.units_df[self.units_df["team"] == "player"]
+
+        if len(p_rows) == 0:
+            self.state = "GAME_OVER"
+            return
+
+        p_idx = p_rows.index[0]
+        ax_in, ay_in = 0.0, 0.0
+
+        if "w" in self.keys_held or "up" in self.keys_held:
+            ay_in += 1.0
+        if "s" in self.keys_held or "down" in self.keys_held:
+            ay_in -= 1.0
+        if "a" in self.keys_held or "left" in self.keys_held:
+            ax_in -= 1.0
+        if "d" in self.keys_held or "right" in self.keys_held:
+            ax_in += 1.0
+
+        p_speed = SHAPE_SPECS.loc[self.player_shape, "speed"]
+
+        if ax_in != 0 or ay_in != 0:
+            norm = math.hypot(ax_in, ay_in)
+            self.units_df.loc[p_idx, "vx"] = self.units_df.loc[p_idx, "vx"] + (ax_in / norm) * p_speed * 0.36
+            self.units_df.loc[p_idx, "vy"] = self.units_df.loc[p_idx, "vy"] + (ay_in / norm) * p_speed * 0.36
+
+
+        ai_df = self.units_df[self.units_df["team"].isin(["enemy", "ally"])]
+        if len(ai_df) > 0:
+            friendly_coords = self.units_df[
+                self.units_df["team"].isin(["player", "ally"])][["x", "y"]].values
+
+            enemy_coords = self.units_df[
+                self.units_df["team"] == "enemy"][["x", "y"]].values
+
+            dists = []
+            target_angles = []
+
+            for _, row in ai_df.iterrows():
+                opponents = (friendly_coords if row["team"] == "enemy" else enemy_coords)
+
+                if len(opponents) == 0:
+                    dists.append(50.0)
+                    target_angles.append(0.0)
+                else:
+                    d_vec = opponents - np.array([row["x"], row["y"]])
+                    d_arr = np.hypot(d_vec[:, 0], d_vec[:, 1])
+                    nearest = int(np.argmin(d_arr))
+                    dists.append(float(d_arr[nearest]))
+
+                    target_angles.append(math.atan2(d_vec[nearest, 1],d_vec[nearest, 0]))
+
+            hp_ratios = (ai_df["hp"] / ai_df["max_hp"]).values
+            is_ranged = (ai_df["shape"] == "Hexagon").astype(int).values
+
+            X_pred = np.column_stack([hp_ratios,dists,is_ranged])
+
+            tactics = self.ai_model.predict(X_pred)
+
+            for (idx, row), tactic, ang_to_tgt in zip(ai_df.iterrows(), tactics, target_angles):
+                spd = SHAPE_SPECS.loc[row["shape"], "speed"] * (1.35 if row["enraged"] else 1.0)
+
+                if tactic == "Charge":
+                    steer_ang = ang_to_tgt
+                elif tactic == "Retreat":
+                    steer_ang = ang_to_tgt + math.pi
+                elif tactic == "Kite":
+                    steer_ang = ang_to_tgt + math.pi * 0.65
+                else:
+                    steer_ang = ang_to_tgt + math.pi * 0.42
+
+                self.units_df.at[idx, "vx"] += (math.cos(steer_ang) * spd * 0.14)
+
+                self.units_df.at[idx, "vy"] += (math.sin(steer_ang) * spd * 0.14)
+
+                
